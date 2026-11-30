@@ -1,0 +1,38 @@
+# Task datasets & generated outputs
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+outputs/
+*.cupt
+*.tsv
+*.csv
+*.jsonl
+
+# Model checkpoints & HF caches
+checkpoints/
+models/
+*.bin
+*.safetensors
+*.pt
+*.ckpt
+.cache/
+huggingface/
+
+# Python & Fedora environment
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+
+# Jupyter / Colab checkpoints
+.ipynb_checkpoints/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
