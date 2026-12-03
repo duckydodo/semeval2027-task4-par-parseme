@@ -24,7 +24,7 @@ def load_model_and_tokenizer(
     """Load 4-bit NF4 quantized base model, optional LoRA adapter, and tokenizer."""
     compute_dtype = (
         torch.bfloat16
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+        if torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8
         else torch.float16
     )
     bnb_config = BitsAndBytesConfig(
@@ -43,6 +43,7 @@ def load_model_and_tokenizer(
     model = AutoModelForCausalLM.from_pretrained(
         model_name,
         quantization_config=bnb_config,
+        dtype=compute_dtype,
         device_map="auto",
     )
 
