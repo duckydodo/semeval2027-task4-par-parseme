@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""
+Prompt templates, deterministic few-shot selection, and prediction
+post-processing for SemEval-2027 Task 4 (Par-PARSEME).
+"""
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+SYSTEM_PROMPT = (
+    "You are an expert multilingual linguist specializing in literal paraphrasing of idioms.\n"
+    "Given an input sentence:\n"
+    "1. Detect the single idiomatic or figurative expression in the sentence.\n"
+    "2. Replace ONLY that idiomatic expression with a natural, literal paraphrase in the exact same language.\n"
+    "3. Preserve all non-idiomatic words, grammar, tense, and punctuation verbatim.\n"
+    "4. Output ONLY the rewritten sentence. Do NOT include prefixes (such as 'Minimal:', 'Creative:', or 'Paraphrase:'), "
+    "quotation marks, explanations, or extra lines."
+)
+
+PREFIX_RE = re.compile(
+    r"^(Minimal|Creative|Paraphrase|Output|Rewritten|Answer)\s*:\s*",
+    re.IGNORECASE,
+)
+
+
+def select_few_shot_examples(
+    train_jsonl_path: Path = Path("data/processed/train_split.jsonl"),
+    target_langs: tuple[str, ...] = ("FR", "PL", "EL"),
+) -> list[dict[str, str]]:
+    """
+    Deterministically pick 3 diverse cross-lingual examples (raw_text -> minimal_ref)
+    from train_split.jsonl.
+    """
+    if not train_jsonl_path.exists():
+        return []
+
+    selected: dict[str, dict[str, str]] = {}
+    with train_jsonl_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            rec = json.loads(line)
+            lang = rec.get("lang", "")
+            minimal = rec.get("minimal_ref")
+            if lang in target_langs and lang not in selected and minimal:
+                selected[lang] = {
+                    "lang": lang,
+                    "raw_text": rec["raw_text"],
+                    "minimal_ref": minimal,
+                }
+            if len(selected) == len(target_langs):
+                break
+
+    return [selected[lang] for lang in target_langs if lang in selected]
+
+
+def build_chat_messages(
+    raw_text: str,
+    few_shot_examples: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """Build chat messages in OpenAI/HuggingFace format for a single input."""
+    messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    if few_shot_examples:
+        for ex in few_shot_examples:
+            messages.append({"role": "user", "content": ex["raw_text"]})
+            messages.append({"role": "assistant", "content": ex["minimal_ref"]})
+
+    messages.append({"role": "user", "content": raw_text})
+    return messages
+
+
+def clean_prediction(pred: str, raw_text: str) -> str:
+    """
+    Strip accidental prefixes, surrounding quotes, and extra newlines.
+    Falls back to raw_text if the cleaned prediction is empty.
+    """
+    text = pred.strip()
+    if "\n" in text:
+        text = text.splitlines()[0].strip()
+
+    text = PREFIX_RE.sub("", text).strip()
+
+    if len(text) >= 2 and (
+        (text[0] == '"' and text[-1] == '"')
+        or (text[0] == "'" and text[-1] == "'")
+    ):
+        text = text[1:-1].strip()
+
+    return text if text else raw_text
