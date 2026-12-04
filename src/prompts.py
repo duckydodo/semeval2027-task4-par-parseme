@@ -70,12 +70,38 @@ def build_chat_messages(
     return messages
 
 
+def format_chat_prompt(
+    tokenizer: Any,
+    messages: list[dict[str, str]],
+    add_generation_prompt: bool = True,
+) -> str:
+    """
+    Format chat messages with apply_chat_template, passing enable_thinking=False
+    when supported (e.g., Qwen3) and falling back cleanly for other tokenizers.
+    """
+    try:
+        return tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=add_generation_prompt,
+            enable_thinking=False,
+        )
+    except TypeError:
+        return tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=add_generation_prompt,
+        )
+
+
 def clean_prediction(pred: str, raw_text: str) -> str:
     """
-    Strip accidental prefixes, surrounding quotes, and extra newlines.
-    Falls back to raw_text if the cleaned prediction is empty.
+    Strip Qwen3 </think> blocks, accidental prefixes, surrounding quotes,
+    and extra newlines. Falls back to raw_text if the cleaned prediction is empty.
     """
     text = pred.strip()
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[-1].strip()
     if "\n" in text:
         text = text.splitlines()[0].strip()
 

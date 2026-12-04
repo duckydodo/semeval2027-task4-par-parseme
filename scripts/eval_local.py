@@ -134,6 +134,8 @@ def evaluate_language(
     if deleted_count == 0:
         avg_score = 0.0
     else:
+        import transformers
+        transformers.logging.set_verbosity_error()
         from bert_score import score as bert_score_fn
         p_masked = list(compress(predictions, mask))
         rc_masked = list(compress(refs_creative, mask))

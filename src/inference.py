@@ -11,10 +11,18 @@ from pathlib import Path
 from typing import Any
 
 import torch
+import transformers
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-from src.prompts import build_chat_messages, clean_prediction, select_few_shot_examples
+from src.prompts import (
+    build_chat_messages,
+    clean_prediction,
+    format_chat_prompt,
+    select_few_shot_examples,
+)
+
+transformers.logging.set_verbosity_error()
 
 
 def load_model_and_tokenizer(
@@ -63,9 +71,9 @@ def generate_batch(
 ) -> list[str]:
     """Run deterministic generation on a batch of raw_text inputs."""
     prompts = [
-        tokenizer.apply_chat_template(
+        format_chat_prompt(
+            tokenizer,
             build_chat_messages(text, few_shot_examples=few_shot_examples),
-            tokenize=False,
             add_generation_prompt=True,
         )
         for text in raw_texts
