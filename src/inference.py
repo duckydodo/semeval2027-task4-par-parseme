@@ -16,8 +16,11 @@ from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 from src.prompts import (
+    SPAN_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
     build_chat_messages,
     clean_prediction,
+    extract_span_and_paraphrase,
     format_chat_prompt,
     select_few_shot_examples,
 )
@@ -68,12 +71,15 @@ def generate_batch(
     raw_texts: list[str],
     few_shot_examples: list[dict[str, str]] | None = None,
     max_new_tokens: int = 128,
+    span_mode: bool = False,
+    num_candidates: int = 1,
 ) -> list[str]:
     """Run deterministic generation on a batch of raw_text inputs."""
+    sys_prompt = SPAN_SYSTEM_PROMPT if span_mode else SYSTEM_PROMPT
     prompts = [
         format_chat_prompt(
             tokenizer,
-            build_chat_messages(text, few_shot_examples=few_shot_examples),
+            build_chat_messages(text, few_shot_examples=few_shot_examples, system_prompt=sys_prompt),
             add_generation_prompt=True,
         )
         for text in raw_texts
@@ -82,19 +88,41 @@ def generate_batch(
     inputs = tokenizer(prompts, return_tensors="pt", padding=True).to(model.device)
     input_len = inputs["input_ids"].shape[1]
 
+    gen_kwargs: dict[str, Any] = {
+        "max_new_tokens": max_new_tokens,
+        "do_sample": False,
+        "pad_token_id": tokenizer.pad_token_id,
+    }
+    if num_candidates > 1:
+        gen_kwargs["num_beams"] = num_candidates
+        gen_kwargs["num_return_sequences"] = num_candidates
+        gen_kwargs["length_penalty"] = 1.0
+
     with torch.no_grad():
-        outputs = model.generate(
-            **inputs,
-            max_new_tokens=max_new_tokens,
-            do_sample=False,
-            pad_token_id=tokenizer.pad_token_id,
-        )
+        outputs = model.generate(**inputs, **gen_kwargs)
 
     predictions: list[str] = []
     for i, raw_text in enumerate(raw_texts):
-        gen_ids = outputs[i][input_len:]
-        decoded = tokenizer.decode(gen_ids, skip_special_tokens=True)
-        predictions.append(clean_prediction(decoded, raw_text))
+        cands = []
+        for k in range(num_candidates):
+            idx = i * num_candidates + k
+            gen_ids = outputs[idx][input_len:]
+            decoded = tokenizer.decode(gen_ids, skip_special_tokens=True)
+            if span_mode:
+                idiom, para = extract_span_and_paraphrase(decoded, raw_text)
+            else:
+                idiom, para = "", clean_prediction(decoded, raw_text)
+            cands.append((idiom, para))
+
+        chosen = cands[0][1]
+        if num_candidates > 1:
+            for idiom, para in cands:
+                if para.strip() != raw_text.strip() and (
+                    not idiom or idiom.lower() not in para.lower()
+                ):
+                    chosen = para
+                    break
+        predictions.append(chosen)
     return predictions
 
 
@@ -129,6 +157,8 @@ def run_inference(args: argparse.Namespace) -> None:
                 tokenizer,
                 raw_texts,
                 few_shot_examples=few_shot_examples,
+                span_mode=args.span_mode,
+                num_candidates=args.num_candidates,
             )
             for item, pred in zip(batch, preds):
                 all_preds.append({
@@ -156,6 +186,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--adapter_path", type=Path, default=None)
     parser.add_argument("--batch_size", type=int, default=8)
+    parser.add_argument("--span_mode", action="store_true")
+    parser.add_argument("--num_candidates", type=int, default=1)
     return parser.parse_args()
 
 

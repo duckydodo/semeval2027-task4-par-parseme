@@ -19,6 +19,14 @@ SYSTEM_PROMPT = (
     "quotation marks, explanations, or extra lines."
 )
 
+SPAN_SYSTEM_PROMPT = (
+    "You are an expert multilingual linguist specializing in literal paraphrasing of idioms.\n"
+    "Given an input sentence, output EXACTLY two lines:\n"
+    "Idiom: <exact figurative expression from the sentence>\n"
+    "Paraphrase: <full sentence in the same language with ONLY that idiom replaced by its literal meaning>\n"
+    "Preserve all non-idiomatic words, grammar, tense, and punctuation verbatim."
+)
+
 PREFIX_RE = re.compile(
     r"^(Minimal|Creative|Paraphrase|Output|Rewritten|Answer)\s*:\s*",
     re.IGNORECASE,
@@ -57,9 +65,10 @@ def select_few_shot_examples(
 def build_chat_messages(
     raw_text: str,
     few_shot_examples: list[dict[str, str]] | None = None,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> list[dict[str, str]]:
     """Build chat messages in OpenAI/HuggingFace format for a single input."""
-    messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
 
     if few_shot_examples:
         for ex in few_shot_examples:
@@ -114,3 +123,27 @@ def clean_prediction(pred: str, raw_text: str) -> str:
         text = text[1:-1].strip()
 
     return text if text else raw_text
+
+
+def extract_span_and_paraphrase(pred: str, raw_text: str) -> tuple[str, str]:
+    """
+    Parse two-line 'Idiom: ...\\nParaphrase: ...' output, strip prefixes/quotes,
+    and return (detected_idiom, clean_paraphrase).
+    """
+    text = pred.strip()
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[-1].strip()
+
+    detected_idiom = ""
+    paraphrase_line = ""
+    for line in text.splitlines():
+        s = line.strip()
+        if s.lower().startswith("idiom:"):
+            detected_idiom = s[len("idiom:"):].strip().strip("\"'")
+        elif s.lower().startswith("paraphrase:"):
+            paraphrase_line = s[len("paraphrase:"):].strip()
+
+    if not paraphrase_line:
+        paraphrase_line = text.splitlines()[-1].strip() if text else raw_text
+
+    return detected_idiom, clean_prediction(paraphrase_line, raw_text)
