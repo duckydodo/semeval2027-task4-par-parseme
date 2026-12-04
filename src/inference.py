@@ -52,7 +52,7 @@ def load_model_and_tokenizer(
         model_name,
         quantization_config=bnb_config,
         dtype=compute_dtype,
-        device_map="auto",
+        device_map={"": 0} if torch.cuda.is_available() else "auto",
     )
 
     if adapter_path is not None:
