@@ -70,7 +70,7 @@ def generate_batch(
     tokenizer: Any,
     raw_texts: list[str],
     few_shot_examples: list[dict[str, str]] | None = None,
-    max_new_tokens: int = 128,
+    max_new_tokens: int = 256,
     span_mode: bool = False,
     num_candidates: int = 1,
 ) -> list[str]:
@@ -117,11 +117,15 @@ def generate_batch(
         chosen = cands[0][1]
         if num_candidates > 1:
             for idiom, para in cands:
-                if para.strip() != raw_text.strip() and (
-                    not idiom or idiom.lower() not in para.lower()
-                ):
-                    chosen = para
-                    break
+                if para.strip() == raw_text.strip():
+                    continue
+                if idiom:
+                    para_l = para.lower()
+                    long_toks = [t for t in idiom.lower().split() if len(t) >= 3]
+                    if idiom.lower() in para_l or (long_toks and all(t in para_l for t in long_toks)):
+                        continue
+                chosen = para
+                break
         predictions.append(chosen)
     return predictions
 
@@ -157,6 +161,7 @@ def run_inference(args: argparse.Namespace) -> None:
                 tokenizer,
                 raw_texts,
                 few_shot_examples=few_shot_examples,
+                max_new_tokens=args.max_new_tokens,
                 span_mode=args.span_mode,
                 num_candidates=args.num_candidates,
             )
@@ -186,6 +191,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--adapter_path", type=Path, default=None)
     parser.add_argument("--batch_size", type=int, default=8)
+    parser.add_argument("--max_new_tokens", type=int, default=256)
     parser.add_argument("--span_mode", action="store_true")
     parser.add_argument("--num_candidates", type=int, default=1)
     return parser.parse_args()
