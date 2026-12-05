@@ -6,6 +6,7 @@ and deterministic decoding (do_sample=False, max_new_tokens=128).
 """
 
 import argparse
+import difflib
 import json
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,26 @@ def load_model_and_tokenizer(
     return model, tokenizer
 
 
+def _is_valid_candidate(idiom: str, para: str, raw_text: str) -> bool:
+    """Return True if candidate is non-copy and deletes the detected idiom."""
+    if para.strip() == raw_text.strip():
+        return False
+    if idiom:
+        para_l = para.lower()
+        long_toks = [t for t in idiom.lower().split() if len(t) >= 3]
+        if idiom.lower() in para_l or (long_toks and all(t in para_l for t in long_toks)):
+            return False
+    return True
+
+
+def _edit_locality_loss(raw_text: str, pred: str) -> float:
+    """Lower is better: SequenceMatcher ratio closest to 0.82, penalizing length outliers."""
+    sim = difflib.SequenceMatcher(None, raw_text, pred).ratio()
+    len_ratio = len(pred) / max(len(raw_text), 1)
+    penalty = 10.0 if (len_ratio < 0.65 or len_ratio > 1.45) else 0.0
+    return abs(sim - 0.82) + penalty
+
+
 def generate_batch(
     model: Any,
     tokenizer: Any,
@@ -73,8 +94,9 @@ def generate_batch(
     max_new_tokens: int = 256,
     span_mode: bool = False,
     num_candidates: int = 1,
+    diverse_sampling: bool = False,
 ) -> list[str]:
-    """Run deterministic generation on a batch of raw_text inputs."""
+    """Run generation on a batch of raw_text inputs with optional diverse reranking."""
     sys_prompt = SPAN_SYSTEM_PROMPT if span_mode else SYSTEM_PROMPT
     prompts = [
         format_chat_prompt(
@@ -88,44 +110,62 @@ def generate_batch(
     inputs = tokenizer(prompts, return_tensors="pt", padding=True).to(model.device)
     input_len = inputs["input_ids"].shape[1]
 
-    gen_kwargs: dict[str, Any] = {
-        "max_new_tokens": max_new_tokens,
-        "do_sample": False,
-        "pad_token_id": tokenizer.pad_token_id,
-    }
-    if num_candidates > 1:
-        gen_kwargs["num_beams"] = num_candidates
-        gen_kwargs["num_return_sequences"] = num_candidates
-        gen_kwargs["length_penalty"] = 1.0
+    cands_per_item: list[list[tuple[str, str]]] = [[] for _ in raw_texts]
+
+    def _decode_and_append(outputs: Any, k_per_item: int) -> None:
+        for i, raw_text in enumerate(raw_texts):
+            for k in range(k_per_item):
+                gen_ids = outputs[i * k_per_item + k][input_len:]
+                decoded = tokenizer.decode(gen_ids, skip_special_tokens=True)
+                if span_mode:
+                    cands_per_item[i].append(extract_span_and_paraphrase(decoded, raw_text))
+                else:
+                    cands_per_item[i].append(("", clean_prediction(decoded, raw_text)))
 
     with torch.no_grad():
-        outputs = model.generate(**inputs, **gen_kwargs)
+        if diverse_sampling and num_candidates > 1:
+            greedy_out = model.generate(
+                **inputs,
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+            _decode_and_append(greedy_out, 1)
+
+            sampled_out = model.generate(
+                **inputs,
+                max_new_tokens=max_new_tokens,
+                do_sample=True,
+                temperature=0.75,
+                top_p=0.9,
+                num_return_sequences=num_candidates - 1,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+            _decode_and_append(sampled_out, num_candidates - 1)
+        else:
+            gen_kwargs: dict[str, Any] = {
+                "max_new_tokens": max_new_tokens,
+                "do_sample": False,
+                "pad_token_id": tokenizer.pad_token_id,
+            }
+            if num_candidates > 1:
+                gen_kwargs["num_beams"] = num_candidates
+                gen_kwargs["num_return_sequences"] = num_candidates
+                gen_kwargs["length_penalty"] = 1.0
+            outputs = model.generate(**inputs, **gen_kwargs)
+            _decode_and_append(outputs, num_candidates)
 
     predictions: list[str] = []
     for i, raw_text in enumerate(raw_texts):
-        cands = []
-        for k in range(num_candidates):
-            idx = i * num_candidates + k
-            gen_ids = outputs[idx][input_len:]
-            decoded = tokenizer.decode(gen_ids, skip_special_tokens=True)
-            if span_mode:
-                idiom, para = extract_span_and_paraphrase(decoded, raw_text)
+        cands = cands_per_item[i]
+        valid = [para for idiom, para in cands if _is_valid_candidate(idiom, para, raw_text)]
+        if valid:
+            if diverse_sampling:
+                chosen = min(valid, key=lambda p: _edit_locality_loss(raw_text, p))
             else:
-                idiom, para = "", clean_prediction(decoded, raw_text)
-            cands.append((idiom, para))
-
-        chosen = cands[0][1]
-        if num_candidates > 1:
-            for idiom, para in cands:
-                if para.strip() == raw_text.strip():
-                    continue
-                if idiom:
-                    para_l = para.lower()
-                    long_toks = [t for t in idiom.lower().split() if len(t) >= 3]
-                    if idiom.lower() in para_l or (long_toks and all(t in para_l for t in long_toks)):
-                        continue
-                chosen = para
-                break
+                chosen = valid[0]
+        else:
+            chosen = cands[0][1]
         predictions.append(chosen)
     return predictions
 
@@ -164,6 +204,7 @@ def run_inference(args: argparse.Namespace) -> None:
                 max_new_tokens=args.max_new_tokens,
                 span_mode=args.span_mode,
                 num_candidates=args.num_candidates,
+                diverse_sampling=args.diverse_sampling,
             )
             for item, pred in zip(batch, preds):
                 all_preds.append({
@@ -194,6 +235,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max_new_tokens", type=int, default=256)
     parser.add_argument("--span_mode", action="store_true")
     parser.add_argument("--num_candidates", type=int, default=1)
+    parser.add_argument("--diverse_sampling", action="store_true")
     return parser.parse_args()
 
 
